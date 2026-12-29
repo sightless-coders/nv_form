@@ -1,6 +1,129 @@
+/*
+Headless checks for the tab control: its pages, and the controls each page carries.
+
+Run: nvgt test/tab.nvgt
+It prints one PASS or FAIL line per check and exits with 1 if any check failed, so it can run in a gate.
+
+What this cannot check is moving between the pages by keyboard and the speech that goes with it:
+Tab, the arrow keys and the page names being spoken need a window, a keyboard and a speaker. Set
+INTERACTIVE to true for the old walk-through: move around the tabs, press OK, and close the window.
+
+Two traps in this control, both found while writing these checks, and the checks below are written
+around them:
+- get_focused_item() returns a handle that is not identical to the page add_tab_page() gave you,
+  even though it is the same page: a control added through that handle does reach the stored page.
+  So the page is identified here by its name, not by comparing handles.
+- The constructor takes the caption, not an id, so nv_form_tab_control tc(f, "categories") leaves
+  tc.id empty and get_control_by_id("categories") finds nothing. The check below asserts that, so
+  if it is ever changed to take an id, this test says so.
+*/
 #pragma include ".."
 #include "form/form.nvgt"
+
+const bool INTERACTIVE = false;
+
+int passed = 0;
+int failed = 0;
+
+void check(const string &in what, bool ok) {
+	if (ok) {
+		passed++;
+		print("PASS " + what + "\n");
+	} else {
+		failed++;
+		print("FAIL " + what + "\n");
+	}
+}
+
 void main() {
+	nv_form f;
+	check("a silent window opens, so controls can be added with no display", f.create_window("Tab Test", false, false, true));
+	nv_form_tab_control tc(f, "categories");
+	nv_form_tab_page@ jeneral = tc.add_tab_page("General", "Manage general properties");
+	nv_form_tab_page@ connection = tc.add_tab_page("Connection");
+	nv_form_input@ nck = jeneral.add_input("nickname", "nck");
+	@nck.shortcut = parse_nv_shortcut("Alt+N");
+	nv_form_checkbox@ ck = jeneral.add_checkbox("ask on exit");
+	@ck.shortcut = parse_nv_shortcut("Alt+A");
+	nv_form_checkbox@ ctc = connection.add_checkbox("reconnect on connection drop", "ctc");
+	@ctc.shortcut = parse_nv_shortcut("Alt+R");
+	nv_form_spin@ ctm = connection.add_spin("connection timeout", "ctm");
+	@ctm.shortcut = parse_nv_shortcut("Alt+T");
+	nv_form_tab_page@ sound_page = tc.add_tab_page("Sound System");
+	f.add_control(tc);
+	nv_form_button@ ok = f.add_button("Ok", "ok", true);
+	nv_form_button@ cancel = f.add_button("cancel", cancel = true);
+
+	// The pages.
+	check("the tab control has three pages", tc.tab_pages.length() == 3);
+	check("the first page keeps its name", tc.tab_pages[0].name == "General");
+	check("and its description", tc.tab_pages[0].description == "Manage general properties");
+	check("the second page has no description", tc.tab_pages[1].description == "");
+	check("the third page keeps its name", tc.tab_pages[2].name == "Sound System");
+	check("a page is an empty form of its own", sound_page.controls_count == 0);
+
+	// The controls on a page.
+	check("the first page holds two controls", jeneral.controls_count == 2);
+	check("the input is one of them", @jeneral.controls[0] == @nck);
+	check("the check box is the other", @jeneral.controls[1] == @ck);
+	check("the second page holds two as well", connection.controls_count == 2);
+	check("the reconnect box is there by id", @connection.get_control_by_id("ctc") == @ctc);
+	check("and the timeout spin", @connection.get_control_by_id("ctm") == @ctm);
+	check("a control on a page knows the page as its parent", @nck.parent == @jeneral);
+	check("the input is an input control", nck.type == NV_FORM_CT_INPUT);
+	check("the check box is a check box", ck.type == NV_FORM_CT_CHECKBOX);
+	check("the spin is a spin", ctm.type == NV_FORM_CT_SPIN);
+	check("a check box without an id has none", ck.id == "");
+
+	// The controls on a page are not controls of the form itself.
+	check("the form holds only the tab control and the two buttons", f.controls.length() == 3);
+	check("the tab control is the first of them", @f.controls[0] == @tc);
+	check("the caption is not the control id", @f.get_control_by_id("categories") == null);
+
+	// Shortcuts are parsed and kept per control.
+	nv_shortcut@ snck = nck.shortcut;
+	nv_shortcut@ sck = ck.shortcut;
+	nv_shortcut@ sctc = ctc.shortcut;
+	nv_shortcut@ sctm = ctm.shortcut;
+	check("the nickname field has Alt+N", snck.key == KEY_N && snck.alt && !snck.ctrl && !snck.shift);
+	check("the ask-on-exit box has Alt+A", sck.key == KEY_A && sck.alt);
+	check("the reconnect box has Alt+R", sctc.key == KEY_R && sctc.alt);
+	check("the timeout spin has Alt+T", sctm.key == KEY_T && sctm.alt);
+	check("a shortcut can name itself", snck.name == "Alt+N");
+
+	// Moving between pages.
+	check("the first page is the one shown", tc.position == 0);
+	nv_form_tab_page@ shown = tc.get_focused_item();
+	check("and the control says which", shown.name == "General");
+	check("moving to the second page works", tc.set_pos(1));
+	check("the position follows", tc.position == 1);
+	shown = tc.get_focused_item();
+	check("and the second page is the one shown", shown.name == "Connection");
+	check("with the controls it carries", shown.controls_count == 2);
+	check("the next page is one along", tc.navigate(true) && tc.position == 2);
+	check("and past the last page it stops at the last", tc.navigate(true) && tc.position == 2);
+	check("the previous page is one back", tc.navigate(false) && tc.position == 1);
+	check("an index past the end is held at the end", tc.set_pos(99) && tc.position == 2);
+	check("an index before the start is held at the start", tc.set_pos(-5) && tc.position == 0);
+
+	// The form's own buttons.
+	nv_form_control@ primary = f.primary_control;
+	nv_form_control@ canceller = f.cancel_control;
+	check("OK is the primary control", @primary == @ok);
+	check("and cancel is the cancel control", @canceller == @cancel);
+	check("the tab control is not the primary one", @primary != @tc);
+
+	print(passed + " checks passed, " + failed + " failed.\n");
+	if (failed > 0) {
+		print("FAILED\n");
+		exit(1);
+	}
+	print("ALL CHECKS PASSED\n");
+	if (INTERACTIVE) manual();
+}
+
+/* The original walk-through, for a person with a display and a keyboard. */
+void manual() {
 	nv_form f;
 	f.create_window("Test", say_dialog = true);
 	wait(250);

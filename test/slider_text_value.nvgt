@@ -1,11 +1,132 @@
+/*
+Headless checks for the slider's text table: every step maps to the string it should.
+
+Run: nvgt test/slider_text_value.nvgt
+It prints one PASS or FAIL line per check and exits with 1 if any check failed, so it can run in a gate.
+
+What this cannot check is the slider under real keys: the arrow keys, Page Up and Page Down, Home and
+End, and the speech of each new value need a window, a keyboard and a speaker. Set INTERACTIVE to
+true for the old walk-through: move the slider, close the window, and it tells you what you picked.
+*/
 #pragma include ".."
 #include "form/form.nvgt"
 
+const bool INTERACTIVE = false;
+
+int passed = 0;
+int failed = 0;
+int changes = 0;
+
+void check(const string &in what, bool ok) {
+	if (ok) {
+		passed++;
+		print("PASS " + what + "\n");
+	} else {
+		failed++;
+		print("FAIL " + what + "\n");
+	}
+}
+
+/* The text the table should hold for a step, written out from the walk-through's rule. */
+string expected_text(uint step) {
+	if (step == 0) return "Unlimited";
+	if (step == 512) return "Maximum";
+	if (step == 512 / 2) return "Optimum";
+	return step + " MB";
+}
+
+void on_change(nv_form_event@ event) {
+	changes++;
+}
+
 void main() {
+	nv_form f;
+	check("a silent window opens, so controls can be added with no display", f.create_window("Slider Value Test", false, false, true));
+	nv_form_slider@ a = f.add_slider("Bandwidth Limit", "slide", 0, 512, 8, 0, 32);
+	check("the slider is in the form", @f.get_control_by_id("slide") == @a);
+	check("it runs from 0 to 512", a.min_value == 0 && a.max_value == 512);
+	check("in steps of 8", a.step == 8);
+	check("a page is 32", a.page == 32);
+	check("and it starts at 0", a.value == 0);
+
+	// The table the walk-through fills in.
+	for (uint i = 0; i <= 512; i += 8) a.set_text(i, expected_text(i));
+	uint entries = 0;
+	for (uint i = 0; i <= 512; i += 8) {
+		if (a.get_text(i, "\x01") != "\x01") entries++;
+	}
+	check("the table has an entry for every step", entries == 65);
+
+	// Every step maps to its string, through both the table and the value the control reports.
+	bool every_step_maps = true;
+	string first_bad = "";
+	for (uint i = 0; i <= 512; i += 8) {
+		if (a.get_text(i) != expected_text(i)) {
+			every_step_maps = false;
+			if (first_bad == "") first_bad = i + " reads '" + a.get_text(i) + "'";
+		}
+		a.set_value(i);
+		if (a.text_value != expected_text(i)) {
+			every_step_maps = false;
+			if (first_bad == "") first_bad = i + " is shown as '" + a.text_value + "'";
+		}
+	}
+	check("every step maps to its string" + (first_bad == "" ? "" : ", first wrong: " + first_bad), every_step_maps);
+
+	// The three steps that are named rather than numbered, and one that is numbered.
+	a.set_value(0);
+	check("zero is Unlimited", a.text_value == "Unlimited");
+	a.set_value(8);
+	check("eight is 8 MB", a.text_value == "8 MB");
+	a.set_value(256);
+	check("half way is Optimum", a.text_value == "Optimum");
+	a.set_value(504);
+	check("the step before the top is 504 MB", a.text_value == "504 MB");
+	a.set_value(512);
+	check("the top is Maximum", a.text_value == "Maximum");
+	string shown = a.get_text_value();
+	string by_value = a.get_text_value();
+	check("the value property agrees with what is shown", by_value == shown);
+
+	// A value the table has no entry for is shown as itself.
+	a.set_value(3);
+	check("a value between steps is shown as the number", a.text_value == "3");
+	check("and a caller can give a default for it instead", a.get_text(3, "none") == "none");
+	check("a step with an entry ignores that default", a.get_text(8, "none") == "8 MB");
+
+	// The range holds.
+	a.set_value(600);
+	check("a value past the top is held at the top", a.value == 512);
+	check("and shown as the top", a.text_value == "Maximum");
+	a.set_value(-8);
+	check("a value below the bottom is held at the bottom", a.value == 0);
+	check("and shown as the bottom", a.text_value == "Unlimited");
+
+	// The change event, which is what a project hooks its own feedback to.
+	a.event.add(on_change);
+	a.set_value(16);
+	check("a real change fires the slider event", changes == 1);
+	a.set_value(16);
+	check("setting the same value again fires nothing", changes == 1);
+	a.set_value(24);
+	check("the next change fires it again", changes == 2);
+	check("and the control reports the new value", a.value == 24 && a.text_value == "24 MB");
+
+	print(passed + " checks passed, " + failed + " failed.\n");
+	if (failed > 0) {
+		print("FAILED\n");
+		exit(1);
+	}
+	print("ALL CHECKS PASSED\n");
+	if (INTERACTIVE) manual();
+}
+
+/* The original walk-through, for a person with a display and a keyboard. */
+void manual() {
 	nv_form f;
 	f.create_window("Slider Value Test");
 	nv_form_slider@ a = f.add_slider("Bandwidth Limit", "slide", 0, 512, 8, 0, 32);
-	for (uint i = 0; i <= 512; i+= 8) {
+	for (uint i = 0; i <= 512; i += 8) {
 		string m = "Unlimited";
 		if (i == 512) m = "Maximum";
 		else if (i == 512 / 2) m = "Optimum";

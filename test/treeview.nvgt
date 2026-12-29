@@ -1,6 +1,125 @@
+/*
+Headless checks for the treeview control: what a node knows about itself and where it sits.
+
+Run: nvgt test/treeview.nvgt
+It prints one PASS or FAIL line per check and exits with 1 if any check failed, so it can run in a gate.
+
+What this cannot check is the tree on screen: arrow keys moving through it, expansion and selection
+by keyboard, and the speech that goes with them. That needs a window, a keyboard and a speaker. Set
+INTERACTIVE to true for the old walk-through: walk the tree, close it, and it tells you which
+directory you ended on.
+*/
 #pragma include ".."
 #include "form/form.nvgt"
+
+const bool INTERACTIVE = false;
+
+int passed = 0;
+int failed = 0;
+
+void check(const string &in what, bool ok) {
+	if (ok) {
+		passed++;
+		print("PASS " + what + "\n");
+	} else {
+		failed++;
+		print("FAIL " + what + "\n");
+	}
+}
+
 void main() {
+	nv_form f;
+	check("a silent window opens, so controls can be added with no display", f.create_window("Treeview Test", false, false, true));
+	nv_form_treeview@ a = nv_form_treeview(f, "Directories", "dir");
+	nv_form_tree_node@ b = a.add("C:", "C:");
+	string[] list = {"Program files", "Program files (x86)", "Users", "Windows"};
+	for (uint i = 0; i < list.length(); i++) b.add(list[i], list[i]);
+	nv_form_tree_node@ c = a.add("D:", "D:");
+	list = {"Audio", "Documents", "Downloads", "Music"};
+	for (uint i = 0; i < list.length(); i++) c.add(list[i], list[i]);
+	nv_form_tree_node@ cc = c.add("Tools", "tools");
+	nv_form_tree_node@ andr = cc.add("Android", "android");
+	cc.add("PC", "PC");
+	list = {"Home", "Desktop", "Network"};
+	for (uint i = 0; i < list.length(); i++) a.add(list[i], list[i]);
+	f.add_control(a);
+
+	// What was built.
+	check("five nodes sit at the top", a.nodes.length() == 5);
+	check("C: has four children", b.nodes.length() == 4);
+	check("D: has five children, the four folders and Tools", c.nodes.length() == 5);
+	check("Tools has two children", cc.nodes.length() == 2);
+	check("a node keeps the text it was given", b.text == "C:");
+	check("and the id it was given", b.id == "C:");
+	check("and finds a child by id", c.get_item_index("tools") == 4);
+	check("an id that is not there is -1", c.get_item_index("nope") == -1);
+
+	// Where a node sits.
+	check("a top level node has no parent", @c.parent == null);
+	check("a child points at its parent", @cc.parent == @c);
+	check("and a grandchild at its own", @andr.parent == @cc);
+	check("the level counts down from the top", c.level == 0 && cc.level == 1 && andr.level == 2);
+	check("a node with children says so", cc.has_nodes);
+	check("a node without children says so", !andr.has_nodes);
+
+	// The full id is the chain of ids above the node, joined.
+	check("a grandchild's full id is the chain of ids", andr.full_id("/") == "D:/tools/android");
+	check("the same chain takes any separator", andr.full_id("\\") == "D:\\tools\\android");
+	string[] chain = andr.ids;
+	check("the chain holds one id per level", chain.length() == 3);
+	check("the first id in it is the top level one", chain[0] == "D:");
+	check("the last id in it is the node's own", chain[2] == "android");
+	check("a top level node's full id is its own id", c.full_id("/") == "D:");
+
+	// Removing a node.
+	check("a child is removed by id", cc.remove("PC"));
+	check("and is gone from the list", cc.nodes.length() == 1);
+	check("removing it again is refused", !cc.remove("PC"));
+
+	// The multiselect tree.
+	nv_form_treeview@ m = f.add_treeview("Files", "file", multiselect = true);
+	m.add("Program.exe", "program");
+	nv_form_tree_node@ mt = m.add("Tools", "tools");
+	nv_form_tree_node@ app = mt.add("Application", "application.exe");
+	check("the multiselect tree has two top level nodes", m.nodes.length() == 2);
+	check("a node added to a node sits one level down", app.level == 1);
+	check("nothing is selected to begin with", !app.selected);
+	nv_form_tree_node@ rd = m.add("Readme.txt", "readme", true);
+	check("a node can be added already selected", rd.selected);
+
+	// A collapsed parent hides its children from the visible list; expanding brings them back.
+	check("a collapsed tree shows only its top level", m.visible_nodes.length() == 3);
+	mt.expanded = true;
+	m.rebuild();
+	check("an expanded parent shows its children", m.visible_nodes.length() == 4);
+	check("and they come right after it", m.visible_nodes[2].id == "application.exe");
+	check("with the next top level node after them", m.visible_nodes[3].id == "readme");
+
+	// The helper the walk-through uses to report what is ticked.
+	app.selected = true;
+	string[] ticked = selected_nodes(m.nodes);
+	check("both ticked nodes are reported, the nested one first", ticked.length() == 2);
+	check("the nested one with its full id", ticked.length() == 2 && ticked[0] == "tools/application.exe");
+	check("and the top level one with its own", ticked.length() == 2 && ticked[1] == "readme");
+	app.selected = false;
+	rd.selected = false;
+	ticked = selected_nodes(m.nodes);
+	check("and nothing is reported once they are unticked", ticked.length() == 0);
+
+	nv_form_button@ can = f.add_button("Close", "close", false, true);
+	check("the close button is in the form", @can != null);
+
+	print(passed + " checks passed, " + failed + " failed.\n");
+	if (failed > 0) {
+		print("FAILED\n");
+		exit(1);
+	}
+	print("ALL CHECKS PASSED\n");
+	if (INTERACTIVE) manual();
+}
+
+/* The original walk-through, for a person with a display and a keyboard. */
+void manual() {
 	nv_form f;
 	f.create_window("Treeview Test");
 	nv_form_treeview@ a = nv_form_treeview(f, "Directories", "dir");
@@ -28,6 +147,8 @@ void main() {
 	if (fr.length() > 0) alert("Selected files", join(fr, ", "));
 	if (@a.focused_node != null) alert("The selected directory is", a.focused_node.full_id("/"));
 }
+
+/* Every node that is ticked, anywhere in the tree, as full ids. */
 string[] selected_nodes(nv_form_tree_node@[] nodes) {
 	if (nodes.length() < 1) return {};
 	string[] fr;

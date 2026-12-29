@@ -1,8 +1,100 @@
+/*
+Headless checks for the input control's event dispatcher.
+
+Run: nvgt test/input_event.nvgt
+It prints one PASS or FAIL line per check and exits with 1 if any check failed, so it can run in a gate.
+
+What this cannot check is the key reading itself: the form turns real key presses into these events,
+and there is no way to press a key here without a window and a person. So the checks dispatch the
+events themselves, which tests the handler and the event data it is given.
+
+For the old walk-through, set INTERACTIVE to true and run it on a machine with a display, a keyboard
+and a speaker: type in the field, move away and back, close the window, and it tells you what you
+typed and how often the input lost focus.
+*/
 #pragma include ".."
 #include "form/form.nvgt"
 
+const bool INTERACTIVE = false;
+
+int passed = 0;
+int failed = 0;
 uint fclcount = 0;
+string last_sound;
+
+void check(const string &in what, bool ok) {
+	if (ok) {
+		passed++;
+		print("PASS " + what + "\n");
+	} else {
+		failed++;
+		print("FAIL " + what + "\n");
+	}
+}
+
 void main() {
+	nv_form f;
+	check("a silent window opens, so controls can be added with no display", f.create_window("Input Event Test", false, false, true));
+	nv_form_input@ a = f.add_input("Type text here", "inp", multiline = true);
+	nv_form_button@ b = f.add_button("Close", "close", false, true);
+	check("the input is in the form", @f.get_control_by_id("inp") == @a);
+	check("and so is the close button", @b != null);
+	a.echo_flag = TEXTFLAG_ENTRY_NONE; // Nothing is spoken here.
+
+	// The dispatcher, with the handler the walk-through uses.
+	check("the handler is added to the input's events", a.event.add(input_event));
+	check("and the dispatcher holds one handler", a.event.count == 1);
+	check("adding the same handler twice is refused", !a.event.add(input_event));
+
+	// Focus gained: the handler selects the whole text, so typing replaces it.
+	a.text = "hello";
+	a.cursor = 5;
+	nv_form_event gained(a, NV_FORM_EVENT_FOCUS_GAINED);
+	a.event.fire(gained);
+	check("focus gained selects all of the text", a.get_selected_text() == "hello");
+	check("and the selection starts at the first character", a.sel_start == 0);
+
+	// Focus lost: the handler counts it.
+	nv_form_event lost(a, NV_FORM_EVENT_FOCUS_LOST);
+	a.event.fire(lost);
+	check("a lost focus is counted", fclcount == 1);
+	a.event.fire(lost);
+	check("and counted again the second time", fclcount == 2);
+
+	// The typing sounds. The handler works out which file a character maps to; nothing plays it.
+	nv_form_input_event typed(a);
+	typed.character = "a";
+	a.event.fire(typed);
+	check("a letter maps to the typing sound", last_sound == "keyboard/type_key.ogg");
+	typed.character = " ";
+	a.event.fire(typed);
+	check("a space maps to the space sound", last_sound == "keyboard/space.ogg");
+	typed.character = "\n";
+	a.event.fire(typed);
+	check("a return maps to the return sound", last_sound == "keyboard/return.ogg");
+	nv_form_input_event deleted(a);
+	deleted.deleted = true;
+	a.event.fire(deleted);
+	check("a delete maps to the deletion sound", last_sound == "keyboard/delete.ogg");
+
+	// Anything that is not an input event is left alone.
+	last_sound = "";
+	nv_form_event other(a, NV_FORM_EVENT_SLIDER_CHANGED);
+	a.event.fire(other);
+	check("another kind of event sets no sound", last_sound == "");
+	check("and is not counted as a lost focus", fclcount == 2);
+
+	print(passed + " checks passed, " + failed + " failed.\n");
+	if (failed > 0) {
+		print("FAILED\n");
+		exit(1);
+	}
+	print("ALL CHECKS PASSED\n");
+	if (INTERACTIVE) manual();
+}
+
+/* The original walk-through, for a person with a display and a keyboard. */
+void manual() {
 	nv_form f;
 	f.create_window("Input Event Test");
 	nv_form_input@ a = f.add_input("Type text here", "inp", multiline = true);
@@ -15,6 +107,7 @@ void main() {
 	alert("Information", (a.text != "" ? "You typed: " + a.text : "You did not type anything"));
 	alert("Information", (fclcount > 0 ? "You lost focus from the input " + fclcount + " times" : "You did not lose focus from the input control"));
 }
+
 void input_event(nv_form_event@ event) {
 	if (event.type == NV_FORM_EVENT_FOCUS_GAINED) {
 		selectinput(event);
@@ -26,18 +119,21 @@ void input_event(nv_form_event@ event) {
 	if (event.type != NV_FORM_EVENT_INPUT) return;
 	nv_form_input_event@ e = cast<nv_form_input_event@>(event);
 	if (@e == null) return;
-	if (e.deleted) {
-		string s = "keyboard/delete.ogg";
-		// Play the deletion sound
-		return;
-	}
+	last_sound = key_sound_file(e);
+	// There is no play call because this repository has no sounds: the keyboard/*.ogg files a
+	// project needs are its own to supply. Play last_sound here when it has them.
+}
+
+/* Which keyboard sound a typed character maps to. */
+string key_sound_file(nv_form_input_event@ e) {
+	if (e.deleted) return "keyboard/delete.ogg";
 	string k = "type_key";
 	string c = e.character;
 	if (c == " ") k = "space";
 	else if (c == "\n") k = "return";
-	string s = "keyboard/" + k + ".ogg";
-	// Play the typing sound
+	return "keyboard/" + k + ".ogg";
 }
+
 void selectinput(nv_form_event@ e) {
 	if (e.type != NV_FORM_EVENT_FOCUS_GAINED) return;
 	nv_form_input@ c = cast<nv_form_input@>(e.ctrl);
